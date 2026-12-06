@@ -62,7 +62,11 @@ int main(void){
     c77_config config;uint32_t generation=0;c77_defaults(&config);
     bool saved_output=false;
     static c77_profile_bank profiles;
-    bool stored=settings_store_load(&config,&profiles,&generation,&saved_output)!=0;
+    uint8_t saved_adc[C77_ADC_TUNING_BYTES];
+    bool stored=settings_store_load_ex(&config,&profiles,&generation,&saved_output,saved_adc)!=0;
+#if !SCAN_ADC_PHASE_PAIR
+    (void)saved_adc; /* No runtime ADC tuning in this build. */
+#endif
 #if HARDWARE_REVISION==86
     if(fw_boot_output_hold_take())saved_output=false;
 #endif
@@ -72,6 +76,16 @@ int main(void){
     usb_device_init();session=usb_session_generation();
 #endif
     board_start();
+#if ROLE_LEFT && SCAN_ADC_PHASE_PAIR
+    {
+        /* 0.7.0: the saved scan rate and moving average, before output can resume. */
+        uint8_t boot_default[C77_ADC_TUNING_BYTES],running[C77_ADC_TUNING_BYTES];uint32_t hz;uint8_t filter;
+        adc_pair_encode(boot_default,adc_scan_rate(),adc_scan_filter());
+        if(stored&&c77_adc_tuning_valid(saved_adc)&&adc_scan_parse_tuning(saved_adc,&hz,&filter))(void)adc_scan_tune(hz,filter);
+        adc_pair_encode(running,adc_scan_rate(),adc_scan_filter());
+        adc_pair_init(boot_default,running);
+    }
+#endif
 #if HARDWARE_REVISION==86
     fw_runtime_init(FW_UPDATE_MODE_APP);
 #endif
@@ -126,6 +140,7 @@ int main(void){
         fw_runtime_poll();
 #if SCAN_ADC_PHASE_PAIR
         adc_pair_poll(now);
+        adc_pair_auto(now,!response_pending&&!fw_runtime_busy()&&!fw_runtime_maintenance());
 #endif
         if(fw_runtime_maintenance()){
             c77_disable(&engine);engine.cal_state=0;engine.cal_key=255;
@@ -187,7 +202,7 @@ int main(void){
 #endif
         if(engine.restore_output_pending&&usb_configured()
 #if SCAN_ADC_PHASE_PAIR
-           && !adc_pair.uncertain
+           && !adc_pair.uncertain && !adc_pair.pending
 #endif
         )
             (void)c77_enable_output(&engine,now);
@@ -294,7 +309,13 @@ int main(void){
         if(engine.save_requested&&save_reply_queued&&usb_vendor_idle()&&(uint32_t)(now-save_accepted_at)>=25000u){
             /* Single-bank flash stalls execution. No input/USB promises during save. */
             c77_disable(&engine);usb_device_stop();board_stop();
+#if SCAN_ADC_PHASE_PAIR
+            uint8_t tuning[C77_ADC_TUNING_BYTES];
+            (void)settings_store_save_ex(&engine.config,&engine.profiles,&engine.generation,engine.save_output,
+                                         adc_pair_save_tuning(tuning));
+#else
             (void)settings_store_save(&engine.config,&engine.profiles,&engine.generation,engine.save_output);
+#endif
             board_reboot();
         }
         CPU_PROFILE_END(prof_vendor,CPU_PROF_VENDOR);

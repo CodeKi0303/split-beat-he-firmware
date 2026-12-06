@@ -25,6 +25,7 @@ Studio and the plugin together with the firmware.
 | Four on-device profiles (command `0x4D`) | `0x1000000` | 0.4.0 | 1.1.0 | — |
 | Independent fixed release point (extended key command `0x4E`) | `0x2000000` | 0.6.0² | 1.3.0² | Unreleased |
 | Owlab Ti HE WISH distance model (curve 3, C86) | `0x4000000` | 0.6.0 | 1.3.0 | Unreleased |
+| Saved scan rate/moving average, automatic right-half resync (C86) | `0x8000000` | 0.7.0 | 1.4.0 | — |
 
 ¹ First public firmware release; the feature predates it. Likewise Studio
 1.0.0 and plugin 0.1.0 are the first public releases of those hosts.
@@ -367,6 +368,33 @@ at its slot 0, so the 576-byte records of 0.3.x stay intact as a fallback until
 that sector is next rotated. Formats 77..79 load as one profile. Firmware
 0.3.49 and older do not read format 80: after a downgrade they use the older
 generation if it still exists, otherwise defaults.
+
+### v0.7.0 saved ADC tuning and automatic right-half resync
+
+With INFO capability `0x8000000` (`CAP_ADC_PERSIST`, C86 builds with ADC
+tuning) the left half is the reference for the scan rate and moving average.
+
+- **Boot:** a saved tuning is applied to the left before output can resume.
+  The right half starts on its build defaults and counts as unconfirmed.
+- **Automatic resync:** whenever the right half is fresh for 20 ms while
+  unconfirmed (after boot, after any right-link loss, after a failed write),
+  the left runs the same `0x49` pair write itself with its running tuning. It
+  sends no USB reply and does not touch the left's ADC. A failed or timed-out
+  write is retried after 1 s. While it runs, no vendor request is read.
+- **Output:** a right-link loss still turns output off, but output that was on
+  or still due from the saved state is restored once the resync confirms.
+  Output the host turned off stays off. SET_OUTPUT on is refused with `BUSY`
+  while the right half is unconfirmed, as before.
+- **STATUS** byte 45 bit 4 (`0x10`) is set while the right half is
+  unconfirmed or a pair transaction runs.
+- **Host write:** a successful `0x49` write that differs from the saved tuning
+  marks the configuration dirty. SAVE stores the running tuning.
+- **Settings format 82:** format 81 with `[scan Hz u32 LE, window]` in record
+  header bytes 17..21 (bytes 22..31 stay zero). It is written only when the
+  tuning differs from the build default; otherwise SAVE still writes format 81
+  with those bytes zero. 82 and 81 share the 2 KB stride and sector. Firmware
+  0.6.0 and older do not read format 82: after a downgrade they use the older
+  generation if it still exists, otherwise defaults.
 
 ### v0.6.0 WISH distance model
 

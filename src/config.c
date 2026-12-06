@@ -172,6 +172,11 @@ static bool profile_empty(const c77_profile *p){
     for(unsigned i=0;i<C77_PROFILE_NAME_BYTES;i++)if(p->name[i])return false;
     return true;
 }
+bool c77_adc_tuning_valid(const uint8_t t[C77_ADC_TUNING_BYTES]){
+    const uint32_t hz=(uint32_t)t[0]|((uint32_t)t[1]<<8)|((uint32_t)t[2]<<16)|((uint32_t)t[3]<<24);
+    return (hz==8000u||hz==16000u||hz==32000u||hz==64000u||hz==96000u)&&
+           (t[4]==1u||t[4]==2u||t[4]==4u||t[4]==6u||t[4]==8u);
+}
 bool c77_profiles_valid(const c77_profile_bank *bank,const c77_config *cfg){
     if(!bank||!cfg||bank->active>=C77_PROFILES||bank->used>0x0fu||!(bank->used&(1u<<bank->active)))return false;
     for(unsigned s=0;s<C77_PROFILES;s++){

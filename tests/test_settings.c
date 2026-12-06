@@ -39,15 +39,15 @@ int main(void){
     }
     /* A full sector rotates into the other one and leaves the full one intact. */
     memcpy(memory,backup,sizeof memory);fail_word=-1;programs=0;
-    for(uint32_t i=0;i<RECORDS_PER_SECTOR;i++)encode_record(memory+i*RECORD_BYTES,&a,NULL,i+1,false);
+    for(uint32_t i=0;i<RECORDS_PER_SECTOR;i++)encode_record(memory+i*RECORD_BYTES,&a,NULL,i+1,false,NULL);
     memcpy(backup,memory,sizeof memory);erase_calls=0;
     assert(settings_store_save(&b,NULL,&gen,true)&&gen==RECORDS_PER_SECTOR+1&&erase_calls==1&&last_erased==1);assert(!memcmp(memory,backup,SECTOR_BYTES));expect(gen,3000,true);
     /* Every single-bit flip of a record is rejected. */
-    static uint8_t record[RECORD_BYTES],bad[RECORD_BYTES];encode_record(record,&a,NULL,33,false);
-    for(unsigned i=0;i<sizeof record;i++)for(unsigned bit=0;bit<8;bit++){memcpy(bad,record,sizeof bad);bad[i]^=(uint8_t)(1u<<bit);assert(!decode_record(bad,RECORD_BYTES,NULL,NULL,NULL,NULL));}
-    assert(!decode_record(record,OLD_RECORD_BYTES,NULL,NULL,NULL,NULL));
+    static uint8_t record[RECORD_BYTES],bad[RECORD_BYTES];encode_record(record,&a,NULL,33,false,NULL);
+    for(unsigned i=0;i<sizeof record;i++)for(unsigned bit=0;bit<8;bit++){memcpy(bad,record,sizeof bad);bad[i]^=(uint8_t)(1u<<bit);assert(!decode_record(bad,RECORD_BYTES,NULL,NULL,NULL,NULL,NULL));}
+    assert(!decode_record(record,OLD_RECORD_BYTES,NULL,NULL,NULL,NULL,NULL));
     c77_config migrated;c77_profile_bank bank;uint32_t migrated_gen;
-    assert(decode_record(record,RECORD_BYTES,&migrated,&bank,&migrated_gen,&output)&&!output&&migrated_gen==33);
+    assert(decode_record(record,RECORD_BYTES,&migrated,&bank,&migrated_gen,&output,NULL)&&!output&&migrated_gen==33);
     assert(bank.used==1&&bank.active==0);
     /* Bottom zone, curve id and new factory mappings survive save/load. */
     b.keys[0].bottom_deadzone=125;b.keys[0].curve_id=RT_CURVE_OWLAB_TI_REFERENCE;
@@ -99,7 +99,7 @@ int main(void){
     /* A stored record whose active slot disagrees with the live keys is rejected. */
     memcpy(record,memory,RECORD_BYTES);
     put16(record+32+CURVE_PAYLOAD_BYTES+2+1*C77_PROFILE_BYTES+2*11+1,778);reseal(record);
-    assert(!decode_record(record,RECORD_BYTES,NULL,NULL,NULL,NULL));
+    assert(!decode_record(record,RECORD_BYTES,NULL,NULL,NULL,NULL,NULL));
 
     /* Format 80 has the same record stride and the original bank prefix.
      * Loading all four slots must preserve their data and select coupled release. */
@@ -121,7 +121,7 @@ int main(void){
     memcpy(record,memory+RECORD_BYTES,RECORD_BYTES);
     put16(record+32+CURVE_PAYLOAD_BYTES+C77_V80_BANK_BYTES+2*(C77_HALL+2),444);
     reseal(record);
-    assert(!decode_record(record,RECORD_BYTES,NULL,NULL,NULL,NULL));
+    assert(!decode_record(record,RECORD_BYTES,NULL,NULL,NULL,NULL,NULL));
 
     /* An update from firmware <=0.3.42 keeps the saved profile: format77
      * thresholds load x10. The first format80 save goes to a freshly erased
@@ -169,6 +169,42 @@ int main(void){
     uint8_t *latest=memory+SECTOR_BYTES;put16(latest+32+C77_CONFIG_BYTES+4,0); /* curve[2] < curve[1] */
     reseal(latest);
     assert(settings_store_load(&again,NULL,&migrated_gen,NULL)&&migrated_gen==21);
+    /* Format 82 (0.7.0+): format 81 plus the ADC tuning in header bytes 17..21. */
+    {
+        static const uint8_t tuning82[C77_ADC_TUNING_BYTES]={0x00,0x7d,0,0,4}; /* 32 kHz, window 4 */
+        static const uint8_t bad_rate[C77_ADC_TUNING_BYTES]={0x01,0x7d,0,0,4},bad_window[C77_ADC_TUNING_BYTES]={0x00,0x7d,0,0,3};
+        uint8_t adc_loaded[C77_ADC_TUNING_BYTES];c77_config cfg82;uint32_t g82;bool out82;
+        memset(memory,0xff,sizeof memory);c77_defaults(&cfg82);
+        assert(!settings_store_save_ex(&cfg82,NULL,&g82,true,bad_rate)&&settings_store_last_error()==SETTINGS_ERROR_ARGUMENT);
+        assert(!settings_store_save_ex(&cfg82,NULL,&g82,true,bad_window));
+        assert(settings_store_save_ex(&cfg82,NULL,&g82,true,tuning82)&&g82==1);
+        assert(get16(memory+4)==ADC_FORMAT_VERSION&&!memcmp(memory+17,tuning82,5));
+        for(unsigned i=22;i<32;i++)assert(memory[i]==0);
+        assert(settings_store_load_ex(&cfg82,&bank,&g82,&out82,adc_loaded)&&g82==1&&out82&&!memcmp(adc_loaded,tuning82,5));
+        /* The old API still loads it, and a default save goes back to format 81 with zeros. */
+        assert(settings_store_load(&cfg82,NULL,&g82,NULL)&&g82==1);
+        assert(settings_store_save_ex(&cfg82,&bank,&g82,false,NULL)&&g82==2);
+        assert(get16(memory+RECORD_BYTES+4)==FORMAT_VERSION);
+        for(unsigned i=17;i<32;i++)assert(memory[RECORD_BYTES+i]==0);
+        memset(adc_loaded,0xaa,sizeof adc_loaded);
+        assert(settings_store_load_ex(&cfg82,NULL,&g82,&out82,adc_loaded)&&g82==2&&!out82);
+        for(unsigned i=0;i<5;i++)assert(adc_loaded[i]==0);
+        /* 82 and 81 share the 2 KB stride: appending 82 after 81 needs no erase. */
+        erase_calls=0;assert(settings_store_save_ex(&cfg82,NULL,&g82,false,tuning82)&&g82==3&&erase_calls==0);
+        assert(get16(memory+2*RECORD_BYTES+4)==ADC_FORMAT_VERSION);
+        /* An invalid tuning82, a non-zero byte after it, or tuning82 bytes in a format 81 header are rejected. */
+        static uint8_t rec82[RECORD_BYTES];
+        encode_record(rec82,&cfg82,NULL,9,false,tuning82);assert(decode_record(rec82,RECORD_BYTES,NULL,NULL,NULL,NULL,adc_loaded));
+        assert(!memcmp(adc_loaded,tuning82,5));
+        memcpy(rec82+17,bad_window,5);reseal(rec82);assert(!decode_record(rec82,RECORD_BYTES,NULL,NULL,NULL,NULL,NULL));
+        encode_record(rec82,&cfg82,NULL,9,false,tuning82);rec82[22]=1;reseal(rec82);
+        assert(!decode_record(rec82,RECORD_BYTES,NULL,NULL,NULL,NULL,NULL));
+        encode_record(rec82,&cfg82,NULL,9,false,tuning82);put16(rec82+4,FORMAT_VERSION);reseal(rec82);
+        assert(!decode_record(rec82,RECORD_BYTES,NULL,NULL,NULL,NULL,NULL));
+        /* The newest generation wins: corrupting rec82 3 falls back to rec82 2 (format 81, no tuning82). */
+        memory[2*RECORD_BYTES+40]^=1u;
+        assert(settings_store_load_ex(&cfg82,NULL,&g82,NULL,adc_loaded)&&g82==2&&!adc_loaded[0]&&!adc_loaded[4]);
+    }
     layout=0;assert(!settings_store_load(&a,NULL,NULL,NULL)&&settings_store_last_error()==SETTINGS_ERROR_LAYOUT);assert(!settings_store_save(&b,NULL,NULL,false));layout=1;ready=0;assert(!settings_store_save(&b,NULL,NULL,false)&&settings_store_last_error()==SETTINGS_ERROR_CACHE);
-    puts("settings: CRC/commit,torn-write cases,sector rotation,formats 77..80 migration,per-profile fixed release,layout guard PASS");return 0;
+    puts("settings: CRC/commit,torn-write cases,sector rotation,formats 77..80 migration,per-profile fixed release,format 82 ADC tuning,layout guard PASS");return 0;
 }

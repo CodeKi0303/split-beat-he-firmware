@@ -22,6 +22,10 @@ bool adc_tuning_command(c77_engine *e,const uint8_t q[64],uint8_t r[64],uint32_t
     assert(!memcmp(q+8,setting,5));
     local_writes++;r[6]=local_status;return true;
 }
+static uint32_t running_hz=96000U;
+static uint8_t running_filter=8U;
+uint32_t adc_scan_rate(void){return running_hz;}
+uint8_t adc_scan_filter(void){return running_filter;}
 void split_update_mode(bool enable){relaying=enable;}
 bool split_update_send(const uint8_t p[64])
 {assert(relaying&&update_frame_valid(p));memcpy(wire,p,64);sends++;return true;}
@@ -80,11 +84,65 @@ int main(void)
     setup();adc_pair_watch_link(1000U);
     engine.output=engine.restore_output_pending=1U;
     satellite_fresh=false;adc_pair_watch_link(1100U);
-    assert(adc_pair.uncertain&&!engine.output&&!engine.restore_output_pending);
+    /* 0.7.0: output that was on resumes after the automatic resync. */
+    assert(adc_pair.uncertain&&!engine.output&&engine.restore_output_pending&&engine.right_adc_pending);
     satellite_fresh=true;adc_pair_watch_link(1200U);
     assert(adc_pair.uncertain);
+    request();assert(response[6]==C77_BUSY&&!adc_pair.pending); /* output still due to resume */
+    engine.restore_output_pending=false;                            /* host turned output off */
     request();adc_pair_poll(1300U);reply(0U,true,1400U);
     assert(!adc_pair.uncertain&&local_writes==1U);
-    puts("ADC pair: confirmed satellite first, missing satellite/output gates, mismatched echo, timeout, cancellation and partial failure PASS");
+    /* 0.7.0 automatic resync: the left's running tuning, no USB reply, no local write. */
+    {
+        static const uint8_t def[5]={0x00,0x77,0x01,0,8U},custom[5]={0x00,0x7d,0,0,6U}; /* 96 kHz/8, 32 kHz/6 */
+        setup();adc_pair_init(def,def);
+        assert(adc_pair.uncertain&&engine.right_adc_pending);
+        satellite_fresh=false;adc_pair_watch_link(1000U);adc_pair_auto(1000U,true);
+        assert(!adc_pair.pending&&!relaying);                      /* right half not there yet */
+        satellite_fresh=true;adc_pair_watch_link(2000U);
+        adc_pair_auto(2000U+ADC_PAIR_SETTLE_US-1U,true);assert(!adc_pair.pending); /* settling */
+        adc_pair_auto(2000U+ADC_PAIR_SETTLE_US,false);assert(!adc_pair.pending);   /* USB request busy */
+        engine.cal_state=1U;adc_pair_auto(2000U+ADC_PAIR_SETTLE_US,true);assert(!adc_pair.pending);engine.cal_state=0U;
+        engine.restore_output_pending=true;
+        adc_pair_auto(2000U+ADC_PAIR_SETTLE_US,true);
+        assert(adc_pair.pending&&adc_pair.automatic&&relaying&&engine.restore_output_pending);
+        adc_pair_watch_link(30000U);assert(engine.right_adc_pending);
+        adc_pair_poll(30000U);
+        assert(sends==1U&&wire[3]==ADC_PAIR_COMMAND&&wire[7]==5U&&!memcmp(wire+8,def,5U)&&(wire[4]|wire[5])&&update_frame_valid(wire));
+        reply(0U,true,31000U);
+        assert(!relaying&&!adc_pair.pending&&!adc_pair.uncertain&&!response_pending&&!local_writes&&!engine.dirty);
+        adc_pair_watch_link(32000U);assert(!engine.right_adc_pending);
+        /* Its own S7 pause is not a link loss, and a confirmed right half is not written again. */
+        adc_pair_auto(2000000U,true);assert(!adc_pair.pending&&sends==1U);
+        /* A failed automatic write retries after 1 s; a timeout counts as a failure too. */
+        setup();adc_pair_init(def,def);satellite_fresh=true;adc_pair_watch_link(0U);
+        adc_pair_auto(ADC_PAIR_SETTLE_US,true);adc_pair_poll(ADC_PAIR_SETTLE_US+100U);reply(C77_BAD_CONFIG,true,ADC_PAIR_SETTLE_US+200U);
+        assert(adc_pair.uncertain&&!response_pending&&adc_pair.retry_at==ADC_PAIR_SETTLE_US+ADC_PAIR_RETRY_US);
+        adc_pair_auto(ADC_PAIR_SETTLE_US+ADC_PAIR_RETRY_US-1U,true);assert(!adc_pair.pending);
+        adc_pair_auto(ADC_PAIR_SETTLE_US+ADC_PAIR_RETRY_US,true);assert(adc_pair.pending&&adc_pair.automatic);
+        adc_pair_poll(ADC_PAIR_SETTLE_US+ADC_PAIR_RETRY_US+10U);adc_pair_poll(ADC_PAIR_SETTLE_US+ADC_PAIR_RETRY_US+500000U);
+        assert(!adc_pair.pending&&adc_pair.uncertain&&!response_pending&&
+               adc_pair.retry_at==ADC_PAIR_SETTLE_US+2U*ADC_PAIR_RETRY_US);
+        /* A mismatched echo is not a confirmation. */
+        setup();adc_pair_init(def,def);satellite_fresh=true;adc_pair_watch_link(0U);
+        adc_pair_auto(ADC_PAIR_SETTLE_US,true);adc_pair_poll(ADC_PAIR_SETTLE_US+1U);reply(0U,false,ADC_PAIR_SETTLE_US+2U);
+        assert(adc_pair.uncertain);
+        /* Link loss while output is off (set by the host) does not turn it back on. */
+        setup();adc_pair_init(def,def);satellite_fresh=true;adc_pair_watch_link(0U);
+        satellite_fresh=false;adc_pair_watch_link(10U);assert(!engine.restore_output_pending);
+        /* No host request starts during a transaction. */
+        setup();adc_pair_init(def,def);satellite_fresh=true;adc_pair_watch_link(0U);adc_pair_auto(ADC_PAIR_SETTLE_US,true);
+        {uint8_t q[64]={'C','7',1U,ADC_PAIR_COMMAND,42U,0,0,0};update_frame_finish(q);assert(!adc_pair_request(q,ADC_PAIR_SETTLE_US+1U));}
+        /* A host write that differs from the saved tuning marks the settings dirty. */
+        setup();adc_pair_init(def,def);adc_pair.uncertain=false;request();adc_pair_poll(1100U);reply(0U,true,1200U);
+        assert(!response[6]&&local_writes==1U&&engine.dirty);
+        setup();adc_pair_init(def,custom);adc_pair.uncertain=false;request();adc_pair_poll(1100U);reply(0U,true,1200U);
+        assert(!response[6]&&local_writes==1U&&!engine.dirty);
+        /* SAVE stores the running tuning only when it is not the build default. */
+        uint8_t out[5];running_hz=96000U;running_filter=8U;assert(adc_pair_save_tuning(out)==NULL);
+        running_hz=32000U;running_filter=6U;assert(adc_pair_save_tuning(out)==out&&!memcmp(out,custom,5U));
+        running_hz=96000U;running_filter=8U;
+    }
+    puts("ADC pair: automatic resync after boot/link loss, retry, saved-tuning dirty flag; confirmed satellite first, missing satellite/output gates, mismatched echo, timeout, cancellation and partial failure PASS");
     return 0;
 }

@@ -25,6 +25,9 @@ enum { C77_BINDING_POINTER=7, C77_CAP_POINTER=0x400000, C77_POINTER_MAX=4000,
 /* Extended GET/SET_KEY uses the old reserved LE u16 at offset 20. */
 enum { C77_CAP_FIXED_RELEASE=0x02000000, C77_OP_EXT_KEY=0x4E };
 enum { C77_CAP_WISH_CURVE=0x04000000 };
+/* 0.7.0: SAVE keeps the scan rate and moving average, and the left half
+ * applies them to the right half by itself whenever the right connects. */
+enum { C77_CAP_ADC_PERSIST=0x08000000, C77_ADC_TUNING_BYTES=5, C77_STATUS_RIGHT_ADC_PENDING=0x10 };
 typedef struct { uint16_t released,pressed,actuation,rt_press,rt_release,top_deadzone,noise,bottom_deadzone,curve_id,fixed_release; uint8_t flags; } c77_key_config;
 /* Chords pack the first two usages into code, low byte first. A zero
  * third_key means the chord has two ordinary keys. */
@@ -65,6 +68,7 @@ typedef struct {
     uint8_t local_banks_seen,local_banks_valid;
 #endif
     uint8_t output,dirty,stored_valid,save_requested;
+    uint8_t right_adc_pending; /* right half not yet confirmed on the left's ADC tuning */
     bool save_output, restore_output_pending;
     uint32_t generation,errors;
     uint32_t uptime_ms,uptime_anchor_us;
@@ -107,6 +111,8 @@ bool c77_profile_apply(c77_config *cfg,const c77_profile *p);
 void c77_profiles_init(c77_profile_bank *bank,const c77_config *cfg);
 bool c77_profile_name_valid(const uint8_t name[C77_PROFILE_NAME_BYTES]);
 bool c77_profiles_valid(const c77_profile_bank *bank,const c77_config *cfg);
+/* [scan rate Hz u32 LE, moving-average window]: 8/16/32/64/96 kHz, window 1/2/4/6/8. */
+bool c77_adc_tuning_valid(const uint8_t tuning[C77_ADC_TUNING_BYTES]);
 void c77_profiles_encode(const c77_profile_bank *bank,uint8_t out[C77_PROFILE_BANK_BYTES]);
 bool c77_profiles_decode(c77_profile_bank *bank,const uint8_t *in,size_t length,const c77_config *cfg);
 /* Decode a 0..1000-unit record written by firmware <=0.3.42 into 0..10000 units. */

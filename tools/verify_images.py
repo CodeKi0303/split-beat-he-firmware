@@ -139,7 +139,7 @@ def main():
             assert boot_symbols['g_pfnVectors']==BOOT_BASE
             assert boot_symbols['fw_image_identity']==BOOT_BASE+0x400
             assert 'fw_update_handle' in boot_symbols and 'fw_update_flash_erase' in boot_symbols
-            assert 'settings_store_save' not in boot_symbols,'Permanent updater must not save user settings'
+            assert not {'settings_store_save','settings_store_save_ex'}&boot_symbols.keys(),'Permanent updater must not save user settings'
             assert 'cpu_profile_command' not in boot_symbols,'Permanent updater must not include CPU profiling'
             assert 'adc_irq_probe_command' not in boot_symbols,'Permanent updater must not include ADC IRQ probing'
             assert 'adc_scan_satellite_service' not in boot_symbols,'Permanent updater must not process satellite Hall samples'
@@ -193,8 +193,10 @@ def main():
             assert info['filter_execution']=='per-scan IRQ running sum' and info['sample_frame_bytes']==48
             assert info['hall_decision_precision']=='legacy integer ADC'
             assert (symbols['DMA2_Stream1_IRQHandler']!=symbols['Default_Handler'])==a.adc_dual64_matched40
-        if role=='left':assert 'usb_device_init' in symbols and 'settings_store_save' in symbols
-        else:assert 'usb_device_init' not in symbols and 'settings_store_save' not in symbols
+        # 0.7.0: C86 left images save through settings_store_save_ex (with the ADC tuning).
+        saves={'settings_store_save','settings_store_save_ex'}&set(symbols)
+        if role=='left':assert 'usb_device_init' in symbols and saves
+        else:assert 'usb_device_init' not in symbols and not saves
         assert ('board_cc_service' in symbols)==(role=='left' and a.hardware in ('c85','c86'))
         assert ('I2C1_EV_IRQHandler' in symbols and symbols['I2C1_EV_IRQHandler']!=symbols['Default_Handler'])==(role=='left' and a.hardware in ('c85','c86'))
         result[role]={'version':info['version'],'version_number':info['version_number'],'app_bytes':len(app),'factory_bytes':len(factory),'dma_bytes':symbols['__dma_end__']-symbols['__dma_start__'],'vector':'0x08020000','settings_preserved':True,'hardware_test':False,'cpu_profile':cpu_profile,'adc_irq_probe':a.adc_isr_probe,'adc_async64':a.adc_async64,'adc_async96':a.adc_async96,'source_tree_sha256':info['source_tree_sha256'],'files':info['files']}

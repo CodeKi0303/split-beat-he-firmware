@@ -84,7 +84,7 @@ bool c77_command(c77_engine *e,const uint8_t q[64],uint8_t r[64],uint32_t now,ui
         capabilities|=C77_CAP_FIXED_RELEASE;
 #if SCAN_ADC_PHASE_PAIR
         p32(out+8,adc_scan_rate());
-        capabilities|=C77_CAP_ADC_TUNING|C77_CAP_ADC_PAIR|C77_CAP_ADC_PAIR_READ;
+        capabilities|=C77_CAP_ADC_TUNING|C77_CAP_ADC_PAIR|C77_CAP_ADC_PAIR_READ|C77_CAP_ADC_PERSIST;
 #endif
 #if HARDWARE_REVISION == 86
         capabilities|=C77_CAP_WISH_CURVE;
@@ -108,7 +108,7 @@ bool c77_command(c77_engine *e,const uint8_t q[64],uint8_t r[64],uint32_t now,ui
         unsigned side=in[0];if(side>1){status=C77_BAD_INDEX;break;}
         const c77_sample_t *s=&e->sample[side];p32(out,e->uptime_ms);p32(out+4,s->sequence);p32(out+8,e->errors+s->errors+e->pulse_drops);p32(out+12,e->seen[side]?now-s->timestamp_us:0xffffffffu);
         for(unsigned i=0;i<7;i++){p16(out+16+i*2,s->raw[i]);p16(out+30+i*2,e->travel[side*7+i]);}
-        out[44]=s->digital;out[45]=(uint8_t)(e->output|(c77_source_fresh(e,side,now)?2:0)|(e->dirty?4:0)|(e->stored_valid?8:0));out[46]=e->cal_key;out[47]=e->cal_state;p32(out+48,e->pressed_mask);length=54;break;}
+        out[44]=s->digital;out[45]=(uint8_t)(e->output|(c77_source_fresh(e,side,now)?2:0)|(e->dirty?4:0)|(e->stored_valid?8:0)|(e->right_adc_pending?C77_STATUS_RIGHT_ADC_PENDING:0));out[46]=e->cal_key;out[47]=e->cal_state;p32(out+48,e->pressed_mask);length=54;break;}
     case 3:case 9:{
         unsigned maximum=op==3?14:28;if(in[0]>=maximum){status=C77_BAD_INDEX;break;}
         c77_config_encode(&e->config,blob);length=op==3?22:6;memcpy(out,blob+(op==3?in[0]*22:308+in[0]*6),length);

@@ -28,6 +28,8 @@ TRAVEL_FIELDS = ("actuation", "rt_press", "rt_release", "top_deadzone", "bottom_
 ADC_TUNING, ADC_COMPARE, ADC_PAIR = 0x47, 0x48, 0x49
 CAP_FIXED_RELEASE = 0x02000000
 CAP_WISH_CURVE = 0x04000000
+# 0.7.0: SAVE keeps the ADC tuning; the left re-applies it to the right half by itself.
+CAP_ADC_PERSIST = 0x08000000
 CURVE_WISH_OWLAB_TI = 3
 EXTENDED_KEY = 0x4E
 CAP_TELEMETRY = 0x100000
@@ -393,4 +395,4 @@ def decode_status(p, legacy=False):
         raise ProtocolError("invalid telemetry")
     if legacy:
         travel = [v * LEGACY_TRAVEL_SCALE for v in travel]
-    return dict(uptime_ms=up, sample_sequence=seq, errors=errors, link_age_us=age, raw=raw, travel=travel, digital_mask=digital, output_enabled=bool(flags&1), fresh=bool(flags&2), dirty=bool(flags&4), stored_valid=bool(flags&8), calibration_key=key, calibration_state=state, pressed_mask=pressed)
+    return dict(uptime_ms=up, sample_sequence=seq, errors=errors, link_age_us=age, raw=raw, travel=travel, digital_mask=digital, output_enabled=bool(flags&1), fresh=bool(flags&2), dirty=bool(flags&4), stored_valid=bool(flags&8), right_adc_pending=bool(flags&16), calibration_key=key, calibration_state=state, pressed_mask=pressed)
